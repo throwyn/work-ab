@@ -85,25 +85,47 @@ public sealed class WeeklyRoomCountTests
     {
         using var app = new ApiFactory();
         using var client = CreateClient(app);
-        ReplaceBookings(
-            app,
-            // Previous week's Monday 06:00 local (Warsaw).
-            new BookingFixture(1, Utc(2026, 11, 30, 5, 0)),
-            // This week's Monday 06:00 local (Warsaw).
-            new BookingFixture(1, Utc(2026, 12, 7, 5, 0)),
-            // Next week's Monday 06:00 local (Warsaw).
-            new BookingFixture(1, Utc(2026, 12, 14, 5, 0))
-        );
+        // Monday 2026-12-07 06:30 Warsaw (05:30Z): inside the previous week only, the only booking in phase one.
+        ReplaceBookings(app, new BookingFixture(1, Utc(2026, 12, 7, 5, 30)));
 
-        // Monday 2026-12-14 03:00 Warsaw is 02:00Z. The current week started on 2026-12-07.
+        // Monday 2026-12-14 03:00 Warsaw is 02:00Z. The current office week started 2026-12-07 06:00 Warsaw,
+        // so the booking above is counted. Without the 6-hour shift the window would start 2026-12-14 and count 0.
         app.Clock.SetUtcNow(Utc(2026, 12, 14, 2, 0));
         var beforeSix = await WeeklyCounts(client, "/rooms");
         Assert.That(beforeSix["Wisła"], Is.EqualTo(1));
 
-        // Monday 2026-12-14 07:00 Warsaw is 06:00Z. The new week has started.
+        // Monday 2026-12-14 06:30 Warsaw (05:30Z): inside the new week, added for phase two.
+        // Monday 2026-12-14 07:00 Warsaw is 06:00Z. The new week has started, so only its booking is counted.
+        ReplaceBookings(
+            app,
+            new BookingFixture(1, Utc(2026, 12, 7, 5, 30)),
+            new BookingFixture(1, Utc(2026, 12, 14, 5, 30))
+        );
         app.Clock.SetUtcNow(Utc(2026, 12, 14, 6, 0));
         var afterSix = await WeeklyCounts(client, "/rooms");
         Assert.That(afterSix["Wisła"], Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Monday_0559_59_local_belongs_to_the_previous_week()
+    {
+        using var app = new ApiFactory();
+        using var client = CreateClient(app);
+        ReplaceBookings(
+            app,
+            // Monday 2026-12-07 06:30 Warsaw: inside the previous week only.
+            new BookingFixture(1, Utc(2026, 12, 7, 5, 30)),
+            // Monday 2026-12-14 05:59:59 Warsaw: one second before the boundary, still the previous week.
+            new BookingFixture(1, Utc(2026, 12, 14, 4, 59, 59)),
+            // Monday 2026-12-14 06:00 Warsaw: exactly the boundary, belongs to the current week.
+            new BookingFixture(1, Utc(2026, 12, 14, 5, 0))
+        );
+
+        // Monday 2026-12-14 05:59:59 Warsaw is 04:59:59Z.
+        app.Clock.SetUtcNow(Utc(2026, 12, 14, 4, 59, 59));
+        var counts = await WeeklyCounts(client, "/rooms");
+
+        Assert.That(counts["Wisła"], Is.EqualTo(2));
     }
 
     [Test]
