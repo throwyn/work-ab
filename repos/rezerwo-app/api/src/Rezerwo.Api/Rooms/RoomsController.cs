@@ -8,7 +8,7 @@ using Rezerwo.Finance.Weeks;
 namespace Rezerwo.Api.Rooms;
 
 [ApiController, Route("rooms")]
-public class RoomsController(Db db) : ControllerBase
+public class RoomsController(Db db, TimeProvider time) : ControllerBase
 {
     [HttpGet]
     public async Task<IEnumerable<Room>> List(
@@ -17,11 +17,34 @@ public class RoomsController(Db db) : ControllerBase
     )
     {
         await using var c = db.Open();
-        var rows = await c.QueryAsync<RoomRow>(
-            "SELECT id,office_id,name,capacity,hourly_rate_minor,equipment,is_active "
-                + "FROM rooms WHERE (@officeId IS NULL OR office_id=@officeId) AND is_active=1",
-            new { officeId }
-        );
+        var rows = (
+            await c.QueryAsync<RoomRow>(
+                "SELECT r.id,r.office_id,r.name,r.capacity,r.hourly_rate_minor,r.equipment,r.is_active,o.time_zone "
+                    + "FROM rooms r JOIN offices o ON o.id=r.office_id "
+                    + "WHERE (@officeId IS NULL OR r.office_id=@officeId) AND r.is_active=1",
+                new { officeId }
+            )
+        ).ToList();
+        var now = time.GetUtcNow();
+        var weeklyCounts = new Dictionary<int, int>();
+        foreach (var officeRooms in rows.GroupBy(r => r.office_id))
+        {
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(officeRooms.First().time_zone);
+            var (start, end) = WeekBoundsUtc(now, zone);
+            var counts = await c.QueryAsync<WeeklyCount>(
+                "SELECT room_id,COUNT(*) AS booking_count FROM bookings "
+                    + "WHERE status='confirmed' AND starts_at_utc>=@start AND starts_at_utc<@end "
+                    + "AND room_id IN @roomIds GROUP BY room_id",
+                new
+                {
+                    start,
+                    end,
+                    roomIds = officeRooms.Select(r => r.id).ToArray(),
+                }
+            );
+            foreach (var count in counts)
+                weeklyCounts[count.room_id] = count.booking_count;
+        }
         return rows.Select(r => new
             {
                 r,
@@ -39,8 +62,25 @@ public class RoomsController(Db db) : ControllerBase
                 r.r.capacity,
                 r.r.hourly_rate_minor,
                 r.Equipment.Length > 0 ? r.Equipment : null,
-                r.r.is_active != 0
-            ));
+                r.r.is_active != 0,
+                weeklyCounts.GetValueOrDefault(r.r.id)
+            ))
+            .ToList();
+    }
+
+    // Office week: Monday 06:00 local time (inclusive) to the next Monday 06:00 (exclusive).
+    // An instant before Monday 06:00 belongs to the previous week, so 6 hours are subtracted from local time.
+    private static (DateTime start, DateTime end) WeekBoundsUtc(DateTimeOffset now, TimeZoneInfo zone)
+    {
+        var localAnchor = TimeZoneInfo.ConvertTime(now, zone).AddHours(-6);
+        var (start, endExclusive) = FinanceWeek.Bounds(
+            DateOnly.FromDateTime(localAnchor.DateTime),
+            zone
+        );
+        return (
+            TimeZoneInfo.ConvertTimeToUtc(start, zone),
+            TimeZoneInfo.ConvertTimeToUtc(endExclusive, zone)
+        );
     }
 
     [HttpGet("{id:int}/availability")]
@@ -82,5 +122,8 @@ file sealed record RoomRow(
     int capacity,
     int hourly_rate_minor,
     string? equipment,
-    int is_active
+    int is_active,
+    string time_zone
 );
+
+file sealed record WeeklyCount(int room_id, int booking_count);
