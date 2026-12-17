@@ -183,6 +183,66 @@ public sealed class RoomsWeeklyBookingCountTests
         Assert.That(counts[1], Is.EqualTo(expected));
     }
 
+    [Test]
+    public async Task Rooms_list_returns_equipment_and_marks_listed_rooms_as_active()
+    {
+        using var app = new ApiFactory();
+        using var client = CreateClient(app);
+
+        var rooms = await client.GetFromJsonAsync<JsonElement[]>("/rooms?officeId=1");
+
+        // Room 6 (Bzura) is inactive and must not be listed.
+        Assert.That(rooms!.Select(r => r.GetProperty("id").GetInt32()), Is.EqualTo(new[] { 1, 2, 3, 4, 5 }));
+        Assert.That(rooms!.All(r => r.GetProperty("is_active").GetBoolean()), Is.True);
+        Assert.That(
+            rooms![0].GetProperty("equipment").EnumerateArray().Select(e => e.GetString()),
+            Is.EqualTo(new[] { "projektor", "wideokonferencja", "tablica" })
+        );
+        // A room with an empty equipment list reports no equipment at all.
+        Assert.That(rooms![4].GetProperty("equipment").ValueKind, Is.EqualTo(JsonValueKind.Null));
+    }
+
+    [Test]
+    public async Task Room_without_stored_equipment_is_listed_with_null_equipment()
+    {
+        using var app = new ApiFactory();
+        using var client = CreateClient(app);
+        await using (var c = app.Services.GetRequiredService<Db>().Open())
+            await c.ExecuteAsync("UPDATE rooms SET equipment=NULL WHERE id=3");
+
+        var rooms = await client.GetFromJsonAsync<JsonElement[]>("/rooms?officeId=1");
+
+        var warta = rooms!.Single(r => r.GetProperty("id").GetInt32() == 3);
+        Assert.That(warta.GetProperty("equipment").ValueKind, Is.EqualTo(JsonValueKind.Null));
+    }
+
+    [Test]
+    public async Task Availability_lists_only_bookings_overlapping_the_day_ordered_by_start()
+    {
+        using var app = new ApiFactory();
+        using var client = CreateClient(app);
+        // Warsaw day 2026-12-01 is 2026-11-30T23:00Z .. 2026-12-01T23:00Z. Inserted out of order.
+        await ReplaceBookings(
+            app,
+            Booking(1, "2026-12-01T14:00:00Z", "2026-12-01T15:00:00Z"),
+            Booking(1, "2026-11-30T10:00:00Z", "2026-11-30T11:00:00Z"),
+            Booking(1, "2026-12-01T09:00:00Z", "2026-12-01T10:00:00Z")
+        );
+
+        var slots = await client.GetFromJsonAsync<JsonElement[]>("/rooms/1/availability?date=2026-12-01");
+
+        var starts = slots!
+            .Select(s => DateTime.Parse(
+                s.GetProperty("startsAtUtc").GetString()!,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal))
+            .ToArray();
+        Assert.That(
+            starts,
+            Is.EqualTo(new[] { new DateTime(2026, 12, 1, 9, 0, 0), new DateTime(2026, 12, 1, 14, 0, 0) })
+        );
+    }
+
     private static HttpClient CreateClient(ApiFactory app)
     {
         var client = app.CreateClient();
