@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { getBookings, getRooms, type Booking, type Room } from "@rezerwo/api-client";
-import { formatBookingRange } from "@rezerwo/date-utils";
+import { getBookings, getOffices, getRooms, type Booking, type Office, type Room } from "@rezerwo/api-client";
+import { formatBookingRange, formatOfficeSlot } from "@rezerwo/date-utils";
+import { nearestBookings } from "./nearestBookings";
 import { AppHeader, Badge, Card, Stat, Table } from "@rezerwo/ui";
 
 const offices = ["Warszawa", "Lizbona"];
@@ -10,20 +11,29 @@ const offices = ["Warszawa", "Lizbona"];
 function officeTone(office: string) { return office === "Lizbona" ? "lis" : "waw"; }
 function formatMoney(minor: number) { return `${(minor / 100).toLocaleString("pl-PL")} zł`; }
 
+function renderNearest(booking: Booking | undefined, timeZone: string) {
+  if (!booking || !timeZone) return <span className="muted">brak</span>;
+  return formatOfficeSlot(booking.startsAt, booking.endsAt, timeZone);
+}
+
 export default function AdminPage() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [officeList, setOfficeList] = useState<Office[]>([]);
+  const [now, setNow] = useState(0);
   const [office, setOffice] = useState(offices[0]);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    void Promise.all([getRooms(), getBookings()])
-      .then(([nextRooms, nextBookings]) => { setRooms(nextRooms); setBookings(nextBookings); })
+    void Promise.all([getRooms(), getBookings(), getOffices()])
+      .then(([nextRooms, nextBookings, nextOffices]) => { setNow(Date.now()); setRooms(nextRooms); setBookings(nextBookings); setOfficeList(nextOffices); })
       .catch(() => setError("Nie udało się pobrać danych biura."));
   }, []);
 
   const officeRooms = useMemo(() => rooms.filter((room) => room.office === office), [rooms, office]);
   const officeBookings = useMemo(() => bookings.filter((booking) => booking.office === office).sort((a, b) => a.startsAt.localeCompare(b.startsAt)), [bookings, office]);
+  const officeTimeZone = officeList.find((item) => item.name === office)?.timeZone ?? "";
+  const nearest = useMemo(() => nearestBookings(bookings, now), [bookings, now]);
   const capacity = officeRooms.reduce((sum, room) => sum + room.capacity, 0);
   const confirmed = officeBookings.filter((booking) => booking.status === "confirmed").length;
 
@@ -43,12 +53,13 @@ export default function AdminPage() {
       </div>
       <div className="grid">
         <Card title="Sale biura" subtitle={`${officeRooms.length} sal`}>
-          <Table columns={["Sala", "Pojemność", "Stawka", "Wyposażenie"]} empty={officeRooms.length === 0 ? <p className="empty">Brak sal w tym biurze.</p> : undefined}>
+          <Table columns={["Sala", "Pojemność", "Stawka", "Wyposażenie", "Najbliższa rezerwacja"]} empty={officeRooms.length === 0 ? <p className="empty">Brak sal w tym biurze.</p> : undefined}>
             {officeRooms.map((room) => <tr key={room.id}>
               <td><span className="cell-room"><span className={`dot dot-${officeTone(room.office)}`} aria-hidden="true" />{room.name}</span></td>
               <td>{room.capacity} os.</td>
               <td>{formatMoney(room.hourlyRateMinor)}/h</td>
               <td>{room.equipment?.length ? <span className="chips">{room.equipment.map((item) => <Badge key={item}>{item}</Badge>)}</span> : <span className="muted">brak</span>}</td>
+              <td>{renderNearest(nearest.get(room.id), officeTimeZone)}</td>
             </tr>)}
           </Table>
         </Card>

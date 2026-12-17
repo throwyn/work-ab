@@ -12,3 +12,11 @@ export function formatBookingRange(startsAt: string, endsAt: string): string {
 export function toOfficeDate(value: string | Date, officeTimeZone: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: officeTimeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(value));
 }
+
+export function formatOfficeSlot(startsAt: string, endsAt: string, timeZone: string): string {
+  const time = new Intl.DateTimeFormat("pl-PL", { hour: "2-digit", minute: "2-digit", timeZone });
+  const day = new Intl.DateTimeFormat("pl-PL", { day: "numeric", month: "short", timeZone });
+  const endsNextDay = toOfficeDate(startsAt, timeZone) !== toOfficeDate(endsAt, timeZone);
+  const end = `${endsNextDay ? `${day.format(new Date(endsAt))} ` : ""}${time.format(new Date(endsAt))}`;
+  return `${day.format(new Date(startsAt))}, ${time.format(new Date(startsAt))}–${end}`;
+}
